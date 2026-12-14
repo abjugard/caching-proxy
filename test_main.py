@@ -2,10 +2,11 @@ import io
 import json
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Barrier, Thread
 from unittest.mock import patch
 
 import main
@@ -46,12 +47,11 @@ class CachingProxyTest(unittest.TestCase):
 
   def setUp(self):
     self.server.calls = []
+    self.config = Path(self.enterContext(tempfile.TemporaryDirectory())) / "config.json"
 
   def app_for(self, **settings):
-    with tempfile.TemporaryDirectory() as directory:
-      config = Path(directory) / "config.json"
-      config.write_text(json.dumps({"endpoints": {"/local": settings}}), encoding="utf-8")
-      return main.create_app(config)
+    self.config.write_text(json.dumps({"endpoints": {"/local": settings}}), encoding="utf-8")
+    return main.create_app(self.config)
 
   def request(self, app, method="GET", path="/local"):
     result = []
@@ -65,26 +65,40 @@ class CachingProxyTest(unittest.TestCase):
     self.enterContext(patch("upstream.datetime", new=clock))
     return clock
 
-  @patch("cache.time")
-  def test_max_age_caches_binary_response_and_head(self, clock):
+  def test_max_age_caches_binary_response_and_head(self):
     wall_clock = self.mock_clock()
     app = self.app_for(url=self.url + "/file", cache_max_age=30)
-    clock.monotonic.return_value = 100
     wall_clock.now.return_value = datetime(2026, 1, 1, tzinfo=timezone.utc)
     status, headers, body, _ = self.request(app)
     self.assertEqual((status, headers["Content-Type"], body),
                      ("200 OK", "application/octet-stream", b"\x00\xff1"))
     self.assertEqual(headers["X-Cache-Fetched-At"], "2026-01-01T00:00:00Z")
-    clock.monotonic.return_value = 129
     wall_clock.now.return_value = datetime(2026, 1, 1, 0, 0, 29, tzinfo=timezone.utc)
     self.assertEqual(self.request(app)[:3], (status, headers, body))
     self.assertEqual(self.request(app, "HEAD")[:3], (status, headers, b""))
-    clock.monotonic.return_value = 130
     wall_clock.now.return_value = datetime(2026, 1, 1, 0, 0, 30, tzinfo=timezone.utc)
     _, refreshed_headers, refreshed_body, _ = self.request(app)
     self.assertEqual(refreshed_body, b"\x00\xff2")
     self.assertEqual(refreshed_headers["X-Cache-Fetched-At"], "2026-01-01T00:00:30Z")
     self.assertEqual([call[0] for call in self.server.calls], ["GET", "GET"])
+
+  def test_app_instances_share_disk_cache_and_cold_refresh(self):
+    first = self.app_for(url=self.url + "/file", cache_max_age=60)
+    second = main.create_app(self.config)
+    ready = Barrier(2)
+
+    def request(app):
+      ready.wait(timeout=5)
+      return self.request(app)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+      left = workers.submit(request, first)
+      right = workers.submit(request, second)
+      self.assertEqual(left.result(), right.result())
+
+    reopened = main.create_app(self.config)
+    self.assertEqual(self.request(reopened), left.result())
+    self.assertEqual(len(self.server.calls), 1)
 
   def test_daily_expiry_overrides_max_age_and_rolls_forward(self):
     clock = self.mock_clock()

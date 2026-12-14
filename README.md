@@ -1,8 +1,9 @@
 # Caching proxy for caddy-snake
 
-Each configured path serves one upstream response from memory. A cache miss or
-expiry triggers a fetch on the next request; concurrent requests to the same
-path share the refresh. No Python packages are required.
+Each configured path caches one upstream response on disk. A cache miss or
+expiry triggers a fetch on the next request. Caddy workers sharing the same
+cache directory coordinate refreshes for each path. No Python packages are
+required.
 
 Clone this repository on your Caddy server. From the clone, run
 `cp config.json.example config.json` once, then edit `config.json` for your
@@ -26,8 +27,15 @@ route {
 ```
 
 If the site serves other apps, give `route` a matcher for the configured paths.
-Restart Caddy after editing `config.json`. The cache is local to the Python app
-instance, is cleared on restart, and keeps each response body in memory.
+Restart Caddy after editing `config.json`. Fresh entries survive restarts.
+Changing an endpoint's settings invalidates its cached response.
+
+The optional top-level `cache_dir` defaults to `.cache/caching-proxy` beside
+`config.json`. Relative paths are resolved from the config directory. The
+cache uses one SQLite file per endpoint on a local filesystem. Use a private
+directory outside any URL served by Caddy's file server, and make it writable
+by the Caddy service user. If the checkout is read-only, set `cache_dir` to an
+absolute writable path, such as `/var/lib/caddy/caching-proxy`.
 
 `config.json` maps exact paths under `endpoints` to settings:
 

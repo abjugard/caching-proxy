@@ -1,13 +1,15 @@
 from pathlib import Path
 
-from cache import MemoryCache
+from cache import CacheError, DiskCache
 from config import load_config
 from upstream import Upstream, UpstreamError
 
 
 def create_app(config_path):
-  endpoints = load_config(config_path)
-  caches = {path: MemoryCache(endpoint) for path, endpoint in endpoints.items()}
+  cache_dir, endpoints = load_config(config_path)
+  if any(endpoint.cache_enabled for endpoint in endpoints.values()):
+    cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+  cache = DiskCache(cache_dir)
   upstream = Upstream()
 
   def app(environ, start_response):
@@ -26,12 +28,15 @@ def create_app(config_path):
     if method not in {"GET", "HEAD"}:
       return reply("405 Method Not Allowed", b"Use GET or HEAD\n", [("Allow", "GET, HEAD")])
     try:
-      status, headers, body = caches[path].get(lambda: upstream.fetch(endpoint))
+      status, headers, body = cache.get(path, endpoint, lambda: upstream.fetch(endpoint))
+    except CacheError as error:
+      print(f"Disk cache failed for {path!r}: {error}", file=environ["wsgi.errors"])
+      return reply("500 Internal Server Error", b"Disk cache unavailable\n")
     except UpstreamError as error:
       print(f"Upstream fetch failed for {path!r}: {error}", file=environ["wsgi.errors"])
       return reply("502 Bad Gateway", b"Upstream fetch failed\n")
 
-    start_response(status, headers.copy())
+    start_response(status, headers)
     return [] if method == "HEAD" else [body]
 
   return app

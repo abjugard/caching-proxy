@@ -2,6 +2,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import timezone, tzinfo
+from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -15,6 +16,11 @@ class EndpointConfig:
   body: bytes | None
   max_age: int
   expiry: tuple[int, int, tzinfo] | None
+  config_key: str
+
+  @property
+  def cache_enabled(self):
+    return self.expiry is not None or self.max_age != 0
 
 
 def parse_endpoint(settings):
@@ -56,14 +62,20 @@ def parse_endpoint(settings):
   method = settings.get("method", "POST" if body is not None else "GET")
   if not isinstance(method, str) or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", method):
     raise ValueError("method must be an HTTP method token")
-  return EndpointConfig(url, method, headers, body, max_age, expiry)
+  config_key = sha256(json.dumps(settings, separators=(",", ":")).encode()).hexdigest()
+  return EndpointConfig(url, method, headers, body, max_age, expiry, config_key)
 
 
-def load_config(config_path) -> dict[str, EndpointConfig]:
-  with Path(config_path).open(encoding="utf-8") as file:
+def load_config(config_path) -> tuple[Path, dict[str, EndpointConfig]]:
+  config_path = Path(config_path).resolve()
+  with config_path.open(encoding="utf-8") as file:
     config = json.load(file)
   if not isinstance(config, dict) or not isinstance(config.get("endpoints"), dict):
     raise ValueError("config must contain an endpoints object")
+
+  cache_dir = config.get("cache_dir", ".cache/caching-proxy")
+  if not isinstance(cache_dir, str) or not cache_dir:
+    raise ValueError("cache_dir must be a nonempty directory path")
 
   endpoints = {}
   for path, settings in config["endpoints"].items():
@@ -75,4 +87,4 @@ def load_config(config_path) -> dict[str, EndpointConfig]:
       endpoints[path] = parse_endpoint(settings)
     except (KeyError, ValueError) as error:
       raise ValueError(f"Invalid configuration for {path!r}: {error}") from error
-  return endpoints
+  return config_path.parent / cache_dir, endpoints
