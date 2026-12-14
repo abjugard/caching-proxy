@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 import sqlite3
 from collections.abc import Callable, Mapping
@@ -8,7 +9,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from config import EndpointConfig
-from upstream import Response
+from upstream import Response, UpstreamStatusError
 
 
 RESPONSE_SCHEMA = """
@@ -82,14 +83,15 @@ class DiskCache:
           now = datetime.now(timezone.utc).timestamp()
           fresh = now < cutoff if cutoff is not None else now - fetched_at < endpoint.max_age
           if fetched_at <= now and fresh:
-            status, headers, body = cache.execute(
-              "SELECT status, headers, body FROM response WHERE id = 1"
-            ).fetchone()
-            response_headers = [tuple(header) for header in json.loads(headers)]
-            cache.execute("UPDATE response SET hit_count = hit_count + 1 WHERE id = 1")
-            return status, response_headers, body
+            return self._serve_cached(cache)
 
-        fetched_at, (status, headers, body) = fetch()
+        try:
+          fetched_at, (status, headers, body) = fetch()
+        except UpstreamStatusError as error:
+          if entry is None:
+            raise
+          logging.getLogger(__name__).warning("Serving stale cache for %r after upstream returned %s", path, error)
+          return self._serve_cached(cache)
         cutoff = None
         if endpoint.expiry is not None:
           hour, minute, zone = endpoint.expiry
@@ -105,3 +107,11 @@ class DiskCache:
         return status, headers, body
     except (sqlite3.Error, json.JSONDecodeError) as error:
       raise CacheError(str(error)) from error
+
+  def _serve_cached(self, cache: sqlite3.Connection) -> Response:
+    status, headers, body = cache.execute(
+      "SELECT status, headers, body FROM response WHERE id = 1"
+    ).fetchone()
+    response_headers = [tuple(header) for header in json.loads(headers)]
+    cache.execute("UPDATE response SET hit_count = hit_count + 1 WHERE id = 1")
+    return status, response_headers, body

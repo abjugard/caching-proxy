@@ -57,10 +57,14 @@ are left untouched; the proxy refetches into the new files as needed.
 | `json_body` | Optional JSON value to send upstream. Defaults the upstream `Content-Type` to `application/json` unless configured. |
 
 Set at least one expiry option per path. Clients use `GET` or `HEAD`; their
-headers, query strings, and bodies do not affect the upstream request. Failed
-fetches return `502` and are retried on the next request. Only expose these
-paths to clients permitted to read the upstream results, especially if the
-configured headers contain credentials.
+headers, query strings, and bodies do not affect the upstream request. If an
+upstream fetch returns a non-2xx status, the proxy serves the previous cached
+response if one exists for the current settings and retries on every request
+until a refresh succeeds. Without a cached response, or if the fetch fails
+without an HTTP response, the proxy returns `502`.
+
+Only expose these paths to clients permitted to read the upstream results,
+especially if the configured headers contain credentials.
 
 Successful `GET` and `HEAD` responses include `X-Cache-Fetched-At`, the time
 the upstream fetch completed (ISO 8601 in UTC). It stays the same on cache hits.

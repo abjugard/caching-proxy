@@ -13,6 +13,11 @@ class UpstreamError(Exception):
   pass
 
 
+class UpstreamStatusError(UpstreamError):
+  def __init__(self, status: int):
+    super().__init__(f"HTTP {status}")
+
+
 class NoRedirects(HTTPRedirectHandler):
   def redirect_request(self, req, fp, code, msg, headers, newurl):
     return None
@@ -26,6 +31,8 @@ class Upstream:
     try:
       request = Request(endpoint.url, data=endpoint.body, headers=endpoint.headers, method=endpoint.method)
       with self.opener.open(request, timeout=15) as response:
+        if not 200 <= response.status < 300:
+          raise UpstreamStatusError(response.status)
         body = response.read()
         status = f"{response.status} {responses.get(response.status, 'Success')}"
         headers = [(name, value) for name, value in response.headers.items()
@@ -35,7 +42,7 @@ class Upstream:
         headers.append(("Cache-Control", "no-store"))
     except HTTPError as error:
       error.close()
-      raise UpstreamError(f"HTTP {error.code}") from error
+      raise UpstreamStatusError(error.code) from error
     except (URLError, HTTPException, OSError, ValueError) as error:
       raise UpstreamError(type(error).__name__) from error
 

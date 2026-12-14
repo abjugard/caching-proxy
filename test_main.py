@@ -26,6 +26,10 @@ class Upstream(BaseHTTPRequestHandler):
       self.send_header("Location", "/file")
       self.end_headers()
       return
+    if self.server.status != 200:
+      self.send_response(self.server.status)
+      self.end_headers()
+      return
     payload = b"\x00\xff" + str(len(self.server.calls)).encode()
     self.send_response(200)
     self.send_header("Content-Type", "application/octet-stream")
@@ -49,6 +53,7 @@ class CachingProxyTest(unittest.TestCase):
 
   def setUp(self):
     self.server.calls = []
+    self.server.status = 200
     self.config = Path(self.enterContext(tempfile.TemporaryDirectory())) / "config.json"
     self.cache_dir = self.config.parent / ".cache"
 
@@ -90,7 +95,7 @@ class CachingProxyTest(unittest.TestCase):
     self.assertEqual(self.request(app, "HEAD")[:3], (status, headers, b""))
     self.assertEqual(self.hit_count(), 2)
     wall_clock.now.return_value = datetime(2026, 1, 1, 0, 0, 30, tzinfo=timezone.utc)
-    with patch("main.Upstream.fetch", side_effect=main.UpstreamError("HTTP 503")):
+    with patch("main.Upstream.fetch", side_effect=main.UpstreamError("URLError")):
       self.assertEqual(self.request(app)[0], "502 Bad Gateway")
     self.assertEqual(self.hit_count(), 2)
     _, refreshed_headers, refreshed_body, _ = self.request(app)
@@ -98,6 +103,28 @@ class CachingProxyTest(unittest.TestCase):
     self.assertEqual(refreshed_headers["X-Cache-Fetched-At"], "2026-01-01T00:00:30Z")
     self.assertEqual(self.hit_count(), 0)
     self.assertEqual([call[0] for call in self.server.calls], ["GET", "GET"])
+
+  def test_non_success_serves_stale_and_retries_until_refreshed(self):
+    clock = self.mock_clock()
+    app = self.app_for(url=self.url + "/file", cache_max_age=30)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    original = self.request(app)[:3]
+    clock.now.return_value = datetime(2026, 1, 1, 0, 0, 30, tzinfo=timezone.utc)
+
+    for status in (503, 404):
+      self.server.status = status
+      with self.assertLogs("cache", level="WARNING"):
+        self.assertEqual(self.request(app)[:3], original)
+
+    self.assertEqual(len(self.server.calls), 3)
+    self.assertEqual(self.hit_count(), 2)
+    self.server.status = 200
+    status, headers, body, _ = self.request(app)
+    self.assertEqual((status, headers["X-Cache-Fetched-At"], body),
+                     ("200 OK", "2026-01-01T00:00:30Z", b"\x00\xff4"))
+    self.assertEqual(self.hit_count(), 0)
+    self.assertEqual(self.request(app)[:3], (status, headers, body))
+    self.assertEqual(len(self.server.calls), 4)
 
   def test_app_instances_share_disk_cache_and_cold_refresh(self):
     first = self.app_for(url=self.url + "/file", cache_max_age=60)
