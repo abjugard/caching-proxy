@@ -46,6 +46,9 @@ fetches return `502` and are retried on the next request. Only expose these
 paths to clients permitted to read the upstream results, especially if the
 configured headers contain credentials.
 
+Successful `GET` and `HEAD` responses include `X-Cache-Fetched-At`, the time
+the upstream fetch completed (ISO 8601 in UTC). It stays the same on cache hits.
+
 Time zone names come from the server's IANA time zone database. Prefer
 `18:00 Europe/Berlin`; `18:00 CET` also works if the server has that alias.
 Both follow local daylight saving rules. During clock changes, a repeated

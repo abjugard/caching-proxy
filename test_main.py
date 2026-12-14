@@ -61,17 +61,24 @@ class CachingProxyTest(unittest.TestCase):
     return *result, body, errors.getvalue()
 
   @patch("main.time")
-  def test_max_age_caches_binary_response_and_head(self, clock):
+  @patch("main.datetime")
+  def test_max_age_caches_binary_response_and_head(self, wall_clock, clock):
     app = self.app_for(url=self.url + "/file", cache_max_age=30)
     clock.monotonic.return_value = 100
+    wall_clock.now.return_value = datetime(2026, 1, 1, tzinfo=timezone.utc)
     status, headers, body, _ = self.request(app)
     self.assertEqual((status, headers["Content-Type"], body),
                      ("200 OK", "application/octet-stream", b"\x00\xff1"))
+    self.assertEqual(headers["X-Cache-Fetched-At"], "2026-01-01T00:00:00Z")
     clock.monotonic.return_value = 129
-    self.assertEqual(self.request(app)[2], body)
+    wall_clock.now.return_value = datetime(2026, 1, 1, 0, 0, 29, tzinfo=timezone.utc)
+    self.assertEqual(self.request(app)[:3], (status, headers, body))
     self.assertEqual(self.request(app, "HEAD")[:3], (status, headers, b""))
     clock.monotonic.return_value = 130
-    self.assertEqual(self.request(app)[2], b"\x00\xff2")
+    wall_clock.now.return_value = datetime(2026, 1, 1, 0, 0, 30, tzinfo=timezone.utc)
+    _, refreshed_headers, refreshed_body, _ = self.request(app)
+    self.assertEqual(refreshed_body, b"\x00\xff2")
+    self.assertEqual(refreshed_headers["X-Cache-Fetched-At"], "2026-01-01T00:00:30Z")
     self.assertEqual([call[0] for call in self.server.calls], ["GET", "GET"])
 
   @patch("main.datetime")

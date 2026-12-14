@@ -78,11 +78,12 @@ class Endpoint:
           headers.append(("Content-Length", str(len(body))))
         headers.append(("Cache-Control", "no-store"))
 
+      fetched_at = datetime.now(timezone.utc)
+      headers.append(("X-Cache-Fetched-At", fetched_at.isoformat().replace("+00:00", "Z")))
       if self.expiry is not None:
-        now = datetime.now(timezone.utc)
         hour, minute, zone = self.expiry
-        cutoff = now.astimezone(zone).replace(hour=hour, minute=minute, second=0, microsecond=0, fold=0)
-        if cutoff.astimezone(timezone.utc) <= now:
+        cutoff = fetched_at.astimezone(zone).replace(hour=hour, minute=minute, second=0, microsecond=0, fold=0)
+        if cutoff.astimezone(timezone.utc) <= fetched_at:
           cutoff += timedelta(days=1)
         self.cache_time = cutoff.astimezone(timezone.utc)
       else:
