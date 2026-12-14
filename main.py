@@ -7,9 +7,7 @@ from upstream import Upstream, UpstreamError
 
 def create_app(config_path):
   cache_dir, endpoints = load_config(config_path)
-  if any(endpoint.cache_enabled for endpoint in endpoints.values()):
-    cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-  cache = DiskCache(cache_dir)
+  cache = DiskCache(cache_dir, endpoints)
   upstream = Upstream()
 
   def app(environ, start_response):

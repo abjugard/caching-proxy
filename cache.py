@@ -1,6 +1,7 @@
 import json
+import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -14,25 +15,44 @@ class CacheError(Exception):
   pass
 
 
+def cache_filename(path: str) -> str:
+  name = re.sub(r"[^A-Za-z0-9._-]+", "-", path).strip(".-_")[:60] or "root"
+  return f"{name}--{sha256(path.encode()).hexdigest()}.sqlite3"
+
+
 class DiskCache:
-  def __init__(self, directory: Path):
-    self.directory = directory
+  def __init__(self, directory: Path, endpoints: Mapping[str, EndpointConfig]):
+    self.paths = {
+      path: directory / cache_filename(path)
+      for path, endpoint in endpoints.items() if endpoint.cache_enabled
+    }
+    if not self.paths:
+      return
+    try:
+      directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as error:
+      raise CacheError(f"Could not create cache directory {directory}: {error}") from error
+    for path, cache_path in self.paths.items():
+      try:
+        with closing(sqlite3.connect(cache_path, timeout=60)) as cache, cache:
+          cache.execute("""
+            CREATE TABLE IF NOT EXISTS response (
+              id INTEGER PRIMARY KEY, config_key TEXT NOT NULL,
+              fetched_at REAL NOT NULL, cutoff REAL,
+              status TEXT NOT NULL, headers TEXT NOT NULL, body BLOB NOT NULL
+            )
+          """)
+      except sqlite3.Error as error:
+        raise CacheError(f"Could not initialize cache for {path!r}: {error}") from error
 
   def get(self, path: str, endpoint: EndpointConfig, fetch: Callable[[], tuple[datetime, Response]]) -> Response:
-    if not endpoint.cache_enabled:
+    cache_path = self.paths.get(path)
+    if cache_path is None:
       return fetch()[1]
 
-    cache_path = self.directory / f"{sha256(path.encode()).hexdigest()}.sqlite3"
     try:
       with closing(sqlite3.connect(cache_path, timeout=60)) as cache, cache:
         cache.execute("BEGIN IMMEDIATE")
-        cache.execute("""
-          CREATE TABLE IF NOT EXISTS response (
-            id INTEGER PRIMARY KEY, config_key TEXT NOT NULL,
-            fetched_at REAL NOT NULL, cutoff REAL,
-            status TEXT NOT NULL, headers TEXT NOT NULL, body BLOB NOT NULL
-          )
-        """)
         entry = cache.execute(
           "SELECT fetched_at, cutoff FROM response WHERE id = 1 AND config_key = ?",
           (endpoint.config_key,)

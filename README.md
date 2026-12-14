@@ -37,6 +37,11 @@ directory outside any URL served by Caddy's file server, and make it writable
 by the Caddy service user. If the checkout is read-only, set `cache_dir` to an
 absolute writable path, such as `/var/lib/caddy/caching-proxy`.
 
+Cache filenames start with a readable endpoint name, such as
+`daily-report--<hash>.sqlite3` for `/daily-report`. The full path hash keeps names
+distinct even if two paths sanitize to the same name. Older hash-only files
+are left untouched; the proxy refetches into the new files as needed.
+
 `config.json` maps exact paths under `endpoints` to settings:
 
 | Setting | Behavior |

@@ -1,8 +1,10 @@
 import io
 import json
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -99,6 +101,31 @@ class CachingProxyTest(unittest.TestCase):
     reopened = main.create_app(self.config)
     self.assertEqual(self.request(reopened), left.result())
     self.assertEqual(len(self.server.calls), 1)
+
+  def test_cache_schema_is_initialized_before_first_request(self):
+    self.config.write_text(json.dumps({"endpoints": {
+      "/cached": {"url": self.url + "/file", "cache_max_age": 60},
+      "/uncached": {"url": self.url + "/file", "cache_max_age": 0},
+    }}), encoding="utf-8")
+    main.create_app(self.config)
+
+    files = list((self.config.parent / ".cache/caching-proxy").glob("*.sqlite3"))
+    self.assertEqual(len(files), 1)
+    with closing(sqlite3.connect(files[0])) as cache:
+      self.assertEqual(cache.execute("SELECT COUNT(*) FROM response").fetchone(), (0,))
+    self.assertEqual(self.server.calls, [])
+
+  def test_cache_filenames_are_readable_and_distinct(self):
+    self.config.write_text(json.dumps({"endpoints": {
+      "/reports/daily.xml": {"url": self.url + "/file", "cache_max_age": 60},
+      "/reports-daily.xml": {"url": self.url + "/file", "cache_max_age": 60},
+    }}), encoding="utf-8")
+    app = main.create_app(self.config)
+
+    files = list((self.config.parent / ".cache/caching-proxy").glob("reports-daily.xml--*.sqlite3"))
+    self.assertEqual(len(files), 2)
+    self.assertEqual(self.request(app, path="/reports/daily.xml")[2], b"\x00\xff1")
+    self.assertEqual(self.request(app, path="/reports-daily.xml")[2], b"\x00\xff2")
 
   def test_daily_expiry_overrides_max_age_and_rolls_forward(self):
     clock = self.mock_clock()
