@@ -73,7 +73,7 @@ def load_config(config_path) -> tuple[Path, dict[str, EndpointConfig]]:
   if not isinstance(config, dict) or not isinstance(config.get("endpoints"), dict):
     raise ValueError("config must contain an endpoints object")
 
-  cache_dir = config.get("cache_dir", ".cache/caching-proxy")
+  cache_dir = config.get("cache_dir", ".cache")
   if not isinstance(cache_dir, str) or not cache_dir:
     raise ValueError("cache_dir must be a nonempty directory path")
 
