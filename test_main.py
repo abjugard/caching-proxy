@@ -60,9 +60,14 @@ class CachingProxyTest(unittest.TestCase):
     body = b"".join(app(environ, lambda status, headers: result.extend((status, dict(headers)))))
     return *result, body, errors.getvalue()
 
-  @patch("main.time")
-  @patch("main.datetime")
-  def test_max_age_caches_binary_response_and_head(self, wall_clock, clock):
+  def mock_clock(self):
+    clock = self.enterContext(patch("cache.datetime"))
+    self.enterContext(patch("upstream.datetime", new=clock))
+    return clock
+
+  @patch("cache.time")
+  def test_max_age_caches_binary_response_and_head(self, clock):
+    wall_clock = self.mock_clock()
     app = self.app_for(url=self.url + "/file", cache_max_age=30)
     clock.monotonic.return_value = 100
     wall_clock.now.return_value = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -81,15 +86,15 @@ class CachingProxyTest(unittest.TestCase):
     self.assertEqual(refreshed_headers["X-Cache-Fetched-At"], "2026-01-01T00:00:30Z")
     self.assertEqual([call[0] for call in self.server.calls], ["GET", "GET"])
 
-  @patch("main.datetime")
-  def test_daily_expiry_overrides_max_age_and_rolls_forward(self, clock):
+  def test_daily_expiry_overrides_max_age_and_rolls_forward(self):
+    clock = self.mock_clock()
     app = self.app_for(url=self.url + "/file", cache_max_age=0, cache_expiry_time="04:00")
     for day, hour, minute, expected_count in [(1, 3, 59, 1), (1, 4, 0, 2), (1, 5, 0, 2), (2, 4, 0, 3)]:
       clock.now.return_value = datetime(2026, 1, day, hour, minute, tzinfo=timezone.utc)
       self.assertEqual(self.request(app)[2], b"\x00\xff" + str(expected_count).encode())
 
-  @patch("main.datetime")
-  def test_zoned_expiry_tracks_dst_changes(self, clock):
+  def test_zoned_expiry_tracks_dst_changes(self):
+    clock = self.mock_clock()
     app = self.app_for(url=self.url + "/file", cache_expiry_time="18:00 CET")
     for month, day, hour, minute, count in [
       (3, 28, 16, 59, 1),
