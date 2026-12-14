@@ -11,6 +11,16 @@ from config import EndpointConfig
 from upstream import Response
 
 
+RESPONSE_SCHEMA = """
+  CREATE TABLE response (
+    id INTEGER PRIMARY KEY, config_key TEXT NOT NULL,
+    fetched_at REAL NOT NULL, cutoff REAL,
+    status TEXT NOT NULL, headers TEXT NOT NULL, body BLOB NOT NULL,
+    hit_count INTEGER NOT NULL DEFAULT 0
+  )
+"""
+
+
 class CacheError(Exception):
   pass
 
@@ -30,19 +40,29 @@ class DiskCache:
       return
     try:
       directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    except OSError as error:
-      raise CacheError(f"Could not create cache directory {directory}: {error}") from error
+      with closing(sqlite3.connect(directory / ".schema.lock", timeout=60)) as lock, lock:
+        lock.execute("BEGIN EXCLUSIVE")
+        self._initialize_files()
+    except (OSError, sqlite3.Error) as error:
+      raise CacheError(f"Could not initialize cache directory {directory}: {error}") from error
+
+  def _initialize_files(self):
+    with closing(sqlite3.connect(":memory:")) as reference:
+      reference.execute(RESPONSE_SCHEMA)
+      expected = reference.execute("PRAGMA table_xinfo(response)").fetchall()
+
     for path, cache_path in self.paths.items():
       try:
+        if cache_path.exists():
+          with closing(sqlite3.connect(cache_path, timeout=60)) as cache:
+            actual = cache.execute("PRAGMA table_xinfo(response)").fetchall()
+          if actual == expected:
+            continue
+          cache_path.unlink()
+
         with closing(sqlite3.connect(cache_path, timeout=60)) as cache, cache:
-          cache.execute("""
-            CREATE TABLE IF NOT EXISTS response (
-              id INTEGER PRIMARY KEY, config_key TEXT NOT NULL,
-              fetched_at REAL NOT NULL, cutoff REAL,
-              status TEXT NOT NULL, headers TEXT NOT NULL, body BLOB NOT NULL
-            )
-          """)
-      except sqlite3.Error as error:
+          cache.execute(RESPONSE_SCHEMA)
+      except (OSError, sqlite3.Error) as error:
         raise CacheError(f"Could not initialize cache for {path!r}: {error}") from error
 
   def get(self, path: str, endpoint: EndpointConfig, fetch: Callable[[], tuple[datetime, Response]]) -> Response:
@@ -65,7 +85,9 @@ class DiskCache:
             status, headers, body = cache.execute(
               "SELECT status, headers, body FROM response WHERE id = 1"
             ).fetchone()
-            return status, [tuple(header) for header in json.loads(headers)], body
+            response_headers = [tuple(header) for header in json.loads(headers)]
+            cache.execute("UPDATE response SET hit_count = hit_count + 1 WHERE id = 1")
+            return status, response_headers, body
 
         fetched_at, (status, headers, body) = fetch()
         cutoff = None
@@ -75,8 +97,11 @@ class DiskCache:
           if local_cutoff.timestamp() <= fetched_at.timestamp():
             local_cutoff += timedelta(days=1)
           cutoff = local_cutoff.timestamp()
-        cache.execute("INSERT OR REPLACE INTO response VALUES (1, ?, ?, ?, ?, ?, ?)",
-                      (endpoint.config_key, fetched_at.timestamp(), cutoff, status, json.dumps(headers), body))
+        cache.execute("""
+          INSERT OR REPLACE INTO response
+            (id, config_key, fetched_at, cutoff, status, headers, body, hit_count)
+          VALUES (1, ?, ?, ?, ?, ?, ?, 0)
+        """, (endpoint.config_key, fetched_at.timestamp(), cutoff, status, json.dumps(headers), body))
         return status, headers, body
     except (sqlite3.Error, json.JSONDecodeError) as error:
       raise CacheError(str(error)) from error

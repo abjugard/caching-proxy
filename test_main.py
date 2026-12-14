@@ -50,6 +50,7 @@ class CachingProxyTest(unittest.TestCase):
   def setUp(self):
     self.server.calls = []
     self.config = Path(self.enterContext(tempfile.TemporaryDirectory())) / "config.json"
+    self.cache_dir = self.config.parent / ".cache"
 
   def app_for(self, **settings):
     self.config.write_text(json.dumps({"endpoints": {"/local": settings}}), encoding="utf-8")
@@ -67,6 +68,14 @@ class CachingProxyTest(unittest.TestCase):
     self.enterContext(patch("upstream.datetime", new=clock))
     return clock
 
+  def cache_connection(self):
+    path = next(self.cache_dir.glob("*.sqlite3"))
+    return closing(sqlite3.connect(path))
+
+  def hit_count(self):
+    with self.cache_connection() as cache:
+      return cache.execute("SELECT hit_count FROM response").fetchone()[0]
+
   def test_max_age_caches_binary_response_and_head(self):
     wall_clock = self.mock_clock()
     app = self.app_for(url=self.url + "/file", cache_max_age=30)
@@ -75,13 +84,19 @@ class CachingProxyTest(unittest.TestCase):
     self.assertEqual((status, headers["Content-Type"], body),
                      ("200 OK", "application/octet-stream", b"\x00\xff1"))
     self.assertEqual(headers["X-Cache-Fetched-At"], "2026-01-01T00:00:00Z")
+    self.assertEqual(self.hit_count(), 0)
     wall_clock.now.return_value = datetime(2026, 1, 1, 0, 0, 29, tzinfo=timezone.utc)
     self.assertEqual(self.request(app)[:3], (status, headers, body))
     self.assertEqual(self.request(app, "HEAD")[:3], (status, headers, b""))
+    self.assertEqual(self.hit_count(), 2)
     wall_clock.now.return_value = datetime(2026, 1, 1, 0, 0, 30, tzinfo=timezone.utc)
+    with patch("main.Upstream.fetch", side_effect=main.UpstreamError("HTTP 503")):
+      self.assertEqual(self.request(app)[0], "502 Bad Gateway")
+    self.assertEqual(self.hit_count(), 2)
     _, refreshed_headers, refreshed_body, _ = self.request(app)
     self.assertEqual(refreshed_body, b"\x00\xff2")
     self.assertEqual(refreshed_headers["X-Cache-Fetched-At"], "2026-01-01T00:00:30Z")
+    self.assertEqual(self.hit_count(), 0)
     self.assertEqual([call[0] for call in self.server.calls], ["GET", "GET"])
 
   def test_app_instances_share_disk_cache_and_cold_refresh(self):
@@ -101,6 +116,42 @@ class CachingProxyTest(unittest.TestCase):
     reopened = main.create_app(self.config)
     self.assertEqual(self.request(reopened), left.result())
     self.assertEqual(len(self.server.calls), 1)
+    self.assertEqual(self.hit_count(), 2)
+
+  def test_recreates_incompatible_cache_file_and_refetches_on_request(self):
+    app = self.app_for(url=self.url + "/file", cache_max_age=60)
+    self.assertEqual(self.request(app)[2], b"\x00\xff1")
+    with self.cache_connection() as cache:
+      cache.executescript("""
+        ALTER TABLE response RENAME TO response_with_count;
+        CREATE TABLE response (
+          id INTEGER PRIMARY KEY, config_key TEXT NOT NULL,
+          fetched_at REAL NOT NULL, cutoff REAL,
+          status TEXT NOT NULL, headers TEXT NOT NULL, body BLOB NOT NULL
+        );
+        INSERT INTO response
+          SELECT id, config_key, fetched_at, cutoff, status, headers, body FROM response_with_count;
+        DROP TABLE response_with_count;
+        CREATE TABLE legacy_marker (id INTEGER);
+      """)
+
+    ready = Barrier(2)
+
+    def reopen(_):
+      ready.wait(timeout=5)
+      return main.create_app(self.config)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+      first, second = workers.map(reopen, range(2))
+    self.assertEqual(len(self.server.calls), 1)
+    with self.cache_connection() as cache:
+      self.assertEqual(cache.execute("SELECT COUNT(*) FROM response").fetchone(), (0,))
+      self.assertIsNone(cache.execute("SELECT name FROM sqlite_master WHERE name = 'legacy_marker'").fetchone())
+    refreshed = self.request(first)
+    self.assertEqual(refreshed[2], b"\x00\xff2")
+    self.assertEqual(self.hit_count(), 0)
+    self.assertEqual(self.request(second), refreshed)
+    self.assertEqual(len(self.server.calls), 2)
 
   def test_cache_schema_is_initialized_before_first_request(self):
     self.config.write_text(json.dumps({"endpoints": {
@@ -109,7 +160,7 @@ class CachingProxyTest(unittest.TestCase):
     }}), encoding="utf-8")
     main.create_app(self.config)
 
-    files = list((self.config.parent / ".cache/caching-proxy").glob("*.sqlite3"))
+    files = list(self.cache_dir.glob("*.sqlite3"))
     self.assertEqual(len(files), 1)
     with closing(sqlite3.connect(files[0])) as cache:
       self.assertEqual(cache.execute("SELECT COUNT(*) FROM response").fetchone(), (0,))
@@ -122,7 +173,7 @@ class CachingProxyTest(unittest.TestCase):
     }}), encoding="utf-8")
     app = main.create_app(self.config)
 
-    files = list((self.config.parent / ".cache/caching-proxy").glob("reports-daily.xml--*.sqlite3"))
+    files = list(self.cache_dir.glob("reports-daily.xml--*.sqlite3"))
     self.assertEqual(len(files), 2)
     self.assertEqual(self.request(app, path="/reports/daily.xml")[2], b"\x00\xff1")
     self.assertEqual(self.request(app, path="/reports-daily.xml")[2], b"\x00\xff2")

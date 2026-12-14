@@ -29,8 +29,11 @@ route {
 If the site serves other apps, give `route` a matcher for the configured paths.
 Restart Caddy after editing `config.json`. Fresh entries survive restarts.
 Changing an endpoint's settings invalidates its cached response.
+On startup, the proxy deletes and recreates cache files with an incompatible
+schema. Stop the old workers before deploying a schema change rather than
+using a rolling reload. The next request refetches the response.
 
-The optional top-level `cache_dir` defaults to `.cache/caching-proxy` beside
+The optional top-level `cache_dir` defaults to `.cache` beside
 `config.json`. Relative paths are resolved from the config directory. The
 cache uses one SQLite file per endpoint on a local filesystem. Use a private
 directory outside any URL served by Caddy's file server, and make it writable
@@ -61,6 +64,9 @@ configured headers contain credentials.
 
 Successful `GET` and `HEAD` responses include `X-Cache-Fetched-At`, the time
 the upstream fetch completed (ISO 8601 in UTC). It stays the same on cache hits.
+The SQLite `hit_count` column counts `GET` and `HEAD` requests served from the
+cached response across all workers. Each successful upstream refresh resets it
+to zero.
 
 Time zone names come from the server's IANA time zone database. Prefer
 `18:00 Europe/Berlin`; `18:00 CET` also works if the server has that alias.
