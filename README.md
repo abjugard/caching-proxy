@@ -80,5 +80,5 @@ size of the clock change.
 
 ## Running tests
 
-On a fresh clone, first copy `config.json.example` to `config.json`. Then run
-`mise run test` from the project directory. Caddy is not needed.
+Run `mise run test` from the project directory. The tests create their own
+temporary configs; neither a local `config.json` nor Caddy is needed.

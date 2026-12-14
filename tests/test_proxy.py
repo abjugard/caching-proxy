@@ -11,7 +11,8 @@ from pathlib import Path
 from threading import Barrier, Thread
 from unittest.mock import patch
 
-import main
+from app import create_app
+from app.upstream import UpstreamError
 
 
 class Upstream(BaseHTTPRequestHandler):
@@ -59,7 +60,7 @@ class CachingProxyTest(unittest.TestCase):
 
   def app_for(self, **settings):
     self.config.write_text(json.dumps({"endpoints": {"/local": settings}}), encoding="utf-8")
-    return main.create_app(self.config)
+    return create_app(self.config)
 
   def request(self, app, method="GET", path="/local"):
     result = []
@@ -69,8 +70,8 @@ class CachingProxyTest(unittest.TestCase):
     return *result, body, errors.getvalue()
 
   def mock_clock(self):
-    clock = self.enterContext(patch("cache.datetime"))
-    self.enterContext(patch("upstream.datetime", new=clock))
+    clock = self.enterContext(patch("app.cache.datetime"))
+    self.enterContext(patch("app.upstream.datetime", new=clock))
     return clock
 
   def cache_connection(self):
@@ -95,7 +96,7 @@ class CachingProxyTest(unittest.TestCase):
     self.assertEqual(self.request(app, "HEAD")[:3], (status, headers, b""))
     self.assertEqual(self.hit_count(), 2)
     wall_clock.now.return_value = datetime(2026, 1, 1, 0, 0, 30, tzinfo=timezone.utc)
-    with patch("main.Upstream.fetch", side_effect=main.UpstreamError("URLError")):
+    with patch("app.upstream.Upstream.fetch", side_effect=UpstreamError("URLError")):
       self.assertEqual(self.request(app)[0], "502 Bad Gateway")
     self.assertEqual(self.hit_count(), 2)
     _, refreshed_headers, refreshed_body, _ = self.request(app)
@@ -113,7 +114,7 @@ class CachingProxyTest(unittest.TestCase):
 
     for status in (503, 404):
       self.server.status = status
-      with self.assertLogs("cache", level="WARNING"):
+      with self.assertLogs("app.cache", level="WARNING"):
         self.assertEqual(self.request(app)[:3], original)
 
     self.assertEqual(len(self.server.calls), 3)
@@ -128,7 +129,7 @@ class CachingProxyTest(unittest.TestCase):
 
   def test_app_instances_share_disk_cache_and_cold_refresh(self):
     first = self.app_for(url=self.url + "/file", cache_max_age=60)
-    second = main.create_app(self.config)
+    second = create_app(self.config)
     ready = Barrier(2)
 
     def request(app):
@@ -140,7 +141,7 @@ class CachingProxyTest(unittest.TestCase):
       right = workers.submit(request, second)
       self.assertEqual(left.result(), right.result())
 
-    reopened = main.create_app(self.config)
+    reopened = create_app(self.config)
     self.assertEqual(self.request(reopened), left.result())
     self.assertEqual(len(self.server.calls), 1)
     self.assertEqual(self.hit_count(), 2)
@@ -166,7 +167,7 @@ class CachingProxyTest(unittest.TestCase):
 
     def reopen(_):
       ready.wait(timeout=5)
-      return main.create_app(self.config)
+      return create_app(self.config)
 
     with ThreadPoolExecutor(max_workers=2) as workers:
       first, second = workers.map(reopen, range(2))
@@ -185,7 +186,7 @@ class CachingProxyTest(unittest.TestCase):
       "/cached": {"url": self.url + "/file", "cache_max_age": 60},
       "/uncached": {"url": self.url + "/file", "cache_max_age": 0},
     }}), encoding="utf-8")
-    main.create_app(self.config)
+    create_app(self.config)
 
     files = list(self.cache_dir.glob("*.sqlite3"))
     self.assertEqual(len(files), 1)
@@ -198,7 +199,7 @@ class CachingProxyTest(unittest.TestCase):
       "/reports/daily.xml": {"url": self.url + "/file", "cache_max_age": 60},
       "/reports-daily.xml": {"url": self.url + "/file", "cache_max_age": 60},
     }}), encoding="utf-8")
-    app = main.create_app(self.config)
+    app = create_app(self.config)
 
     files = list(self.cache_dir.glob("reports-daily.xml--*.sqlite3"))
     self.assertEqual(len(files), 2)

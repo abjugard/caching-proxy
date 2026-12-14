@@ -8,8 +8,8 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 
-from config import EndpointConfig
-from upstream import Response, UpstreamStatusError
+from .config import EndpointConfig
+from .upstream import Response, UpstreamStatusError
 
 
 RESPONSE_SCHEMA = """
@@ -86,7 +86,7 @@ class DiskCache:
             return self._serve_cached(cache)
 
         try:
-          fetched_at, (status, headers, body) = fetch()
+          fetched_at, response = fetch()
         except UpstreamStatusError as error:
           if entry is None:
             raise
@@ -103,15 +103,17 @@ class DiskCache:
           INSERT OR REPLACE INTO response
             (id, config_key, fetched_at, cutoff, status, headers, body, hit_count)
           VALUES (1, ?, ?, ?, ?, ?, ?, 0)
-        """, (endpoint.config_key, fetched_at.timestamp(), cutoff, status, json.dumps(headers), body))
-        return status, headers, body
+        """, (endpoint.config_key, fetched_at.timestamp(), cutoff, response.status,
+              json.dumps(response.headers), response.body))
+        return response
     except (sqlite3.Error, json.JSONDecodeError) as error:
       raise CacheError(str(error)) from error
 
-  def _serve_cached(self, cache: sqlite3.Connection) -> Response:
+  @staticmethod
+  def _serve_cached(cache: sqlite3.Connection) -> Response:
     status, headers, body = cache.execute(
       "SELECT status, headers, body FROM response WHERE id = 1"
     ).fetchone()
     response_headers = [tuple(header) for header in json.loads(headers)]
     cache.execute("UPDATE response SET hit_count = hit_count + 1 WHERE id = 1")
-    return status, response_headers, body
+    return Response(status=status, headers=response_headers, body=body)

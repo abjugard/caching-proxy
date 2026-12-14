@@ -1,12 +1,17 @@
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.client import HTTPException, responses
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from config import EndpointConfig
+from .config import EndpointConfig
 
 
-Response = tuple[str, list[tuple[str, str]], bytes]
+@dataclass(frozen=True)
+class Response:
+  status: str
+  headers: list[tuple[str, str]]
+  body: bytes
 
 
 class UpstreamError(Exception):
@@ -48,4 +53,4 @@ class Upstream:
 
     fetched_at = datetime.now(timezone.utc)
     headers.append(("X-Cache-Fetched-At", fetched_at.isoformat().replace("+00:00", "Z")))
-    return fetched_at, (status, headers, body)
+    return fetched_at, Response(status=status, headers=headers, body=body)
