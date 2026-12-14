@@ -1,0 +1,110 @@
+import io
+import json
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from threading import Thread
+from unittest.mock import patch
+
+import main
+
+
+class Upstream(BaseHTTPRequestHandler):
+  def log_message(self, format, *args):
+    pass
+
+  def respond(self):
+    body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+    self.server.calls.append((self.command, self.path, self.headers.get("Content-Type"), body))
+    if self.path == "/redirect":
+      self.send_response(302)
+      self.send_header("Location", "/file")
+      self.end_headers()
+      return
+    payload = b"\x00\xff" + str(len(self.server.calls)).encode()
+    self.send_response(200)
+    self.send_header("Content-Type", "application/octet-stream")
+    self.send_header("Content-Length", str(len(payload)))
+    self.end_headers()
+    self.wfile.write(payload)
+
+  do_GET = do_POST = do_PUT = respond
+
+
+class CachingProxyTest(unittest.TestCase):
+  @classmethod
+  def setUpClass(cls):
+    cls.server = HTTPServer(("127.0.0.1", 0), Upstream)
+    cls.addClassCleanup(cls.server.server_close)
+    thread = Thread(target=cls.server.serve_forever)
+    thread.start()
+    cls.addClassCleanup(thread.join)
+    cls.addClassCleanup(cls.server.shutdown)
+    cls.url = f"http://127.0.0.1:{cls.server.server_port}"
+
+  def setUp(self):
+    self.server.calls = []
+
+  def app_for(self, **settings):
+    with tempfile.TemporaryDirectory() as directory:
+      config = Path(directory) / "config.json"
+      config.write_text(json.dumps({"endpoints": {"/local": settings}}), encoding="utf-8")
+      return main.create_app(config)
+
+  def request(self, app, method="GET", path="/local"):
+    result = []
+    errors = io.StringIO()
+    environ = {"REQUEST_METHOD": method, "PATH_INFO": path, "wsgi.errors": errors}
+    body = b"".join(app(environ, lambda status, headers: result.extend((status, dict(headers)))))
+    return *result, body, errors.getvalue()
+
+  @patch("main.time")
+  def test_max_age_caches_binary_response_and_head(self, clock):
+    app = self.app_for(url=self.url + "/file", cache_max_age=30)
+    clock.monotonic.return_value = 100
+    status, headers, body, _ = self.request(app)
+    self.assertEqual((status, headers["Content-Type"], body),
+                     ("200 OK", "application/octet-stream", b"\x00\xff1"))
+    clock.monotonic.return_value = 129
+    self.assertEqual(self.request(app)[2], body)
+    self.assertEqual(self.request(app, "HEAD")[:3], (status, headers, b""))
+    clock.monotonic.return_value = 130
+    self.assertEqual(self.request(app)[2], b"\x00\xff2")
+    self.assertEqual([call[0] for call in self.server.calls], ["GET", "GET"])
+
+  @patch("main.datetime")
+  def test_daily_expiry_overrides_max_age_and_rolls_forward(self, clock):
+    app = self.app_for(url=self.url + "/file", cache_max_age=0, cache_expiry_time="04:00")
+    for day, hour, minute, expected_count in [(1, 3, 59, 1), (1, 4, 0, 2), (1, 5, 0, 2), (2, 4, 0, 3)]:
+      clock.now.return_value = datetime(2026, 1, day, hour, minute, tzinfo=timezone.utc)
+      self.assertEqual(self.request(app)[2], b"\x00\xff" + str(expected_count).encode())
+
+  def test_json_body_defaults_to_post_but_respects_overrides(self):
+    default = self.app_for(url=self.url + "/file", cache_max_age=60, json_body=None)
+    explicit = self.app_for(url=self.url + "/file", cache_max_age=60, method="PUT",
+                            headers={"content-type": "application/custom+json"}, json_body={"a": 1})
+    self.request(default)
+    self.request(explicit)
+    self.assertEqual(self.server.calls[0], ("POST", "/file", "application/json", b"null"))
+    method, path, content_type, body = self.server.calls[1]
+    self.assertEqual((method, path, content_type, json.loads(body)),
+                     ("PUT", "/file", "application/custom+json", {"a": 1}))
+
+  def test_invalid_client_requests_and_upstream_failure(self):
+    app = self.app_for(url=self.url + "/redirect", cache_max_age=60)
+    self.assertEqual(self.request(app, path="/missing")[0], "404 Not Found")
+    self.assertEqual(self.request(app, "POST")[:2],
+                     ("405 Method Not Allowed", {
+                       "Content-Type": "text/plain; charset=utf-8",
+                       "Content-Length": "16",
+                       "Cache-Control": "no-store",
+                       "Allow": "GET, HEAD",
+                     }))
+    self.assertEqual(self.server.calls, [])
+    for _ in range(2):
+      status, _, body, error = self.request(app)
+      self.assertEqual((status, body), ("502 Bad Gateway", b"Upstream fetch failed\n"))
+      self.assertIn("HTTP 302", error)
+    self.assertEqual([call[1] for call in self.server.calls], ["/redirect", "/redirect"])

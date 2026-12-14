@@ -1,0 +1,47 @@
+# Caching proxy for caddy-snake
+
+Each configured path serves one upstream response from memory. A cache miss or
+expiry triggers a fetch on the next request; concurrent requests to the same
+path share the refresh. No Python packages are required.
+
+Clone this repository on your Caddy server. From the clone, run
+`cp config.json.example config.json` once, then edit `config.json` for your
+upstreams. Git ignores `config.json`, so keep server-specific settings there.
+
+Run `mise exec -- python --version` to create `.venv` if needed. The Python
+version in `mise.toml` must match the major and minor version used by
+caddy-snake, and the Caddy service user must be able to access `.venv`.
+
+Add this inside the desired site block. The `venv` directive points Caddy at
+the environment without relying on shell activation:
+
+```caddyfile
+route {
+  python {
+    module_wsgi "main:app"
+    working_dir "/absolute/path/to/caching-proxy"
+    venv "/absolute/path/to/caching-proxy/.venv"
+  }
+}
+```
+
+If the site serves other apps, give `route` a matcher for the configured paths.
+Restart Caddy after editing `config.json`. The cache is local to the Python app
+instance, is cleared on restart, and keeps each response body in memory.
+
+`config.json` maps exact paths under `endpoints` to settings:
+
+| Setting | Behavior |
+| --- | --- |
+| `url` | Required upstream HTTP(S) URL. Use the final URL; redirects are not followed. |
+| `cache_max_age` | Seconds from a successful fetch. Use `0` to disable caching. |
+| `cache_expiry_time` | Daily UTC cutoff in `HH:MM` format. When set, it overrides `cache_max_age`. |
+| `method` | Upstream HTTP method. Defaults to `GET`, or `POST` if `json_body` is present. An explicit value always wins. |
+| `headers` | Optional object of upstream header names and string values. |
+| `json_body` | Optional JSON value to send upstream. Defaults the upstream `Content-Type` to `application/json` unless configured. |
+
+Set at least one expiry option per path. Clients use `GET` or `HEAD`; their
+headers, query strings, and bodies do not affect the upstream request. Failed
+fetches return `502` and are retried on the next request. Only expose these
+paths to clients permitted to read the upstream results, especially if the
+configured headers contain credentials.
