@@ -81,6 +81,25 @@ class CachingProxyTest(unittest.TestCase):
       clock.now.return_value = datetime(2026, 1, day, hour, minute, tzinfo=timezone.utc)
       self.assertEqual(self.request(app)[2], b"\x00\xff" + str(expected_count).encode())
 
+  @patch("main.datetime")
+  def test_zoned_expiry_tracks_dst_changes(self, clock):
+    app = self.app_for(url=self.url + "/file", cache_expiry_time="18:00 CET")
+    for month, day, hour, minute, count in [
+      (3, 28, 16, 59, 1),
+      (3, 28, 17, 0, 2),
+      (3, 29, 15, 59, 2),
+      (3, 29, 16, 0, 3),
+      (10, 24, 16, 0, 4),
+      (10, 25, 16, 59, 4),
+      (10, 25, 17, 0, 5),
+    ]:
+      clock.now.return_value = datetime(2026, month, day, hour, minute, tzinfo=timezone.utc)
+      self.assertEqual(self.request(app)[2], b"\x00\xff" + str(count).encode())
+
+  def test_unknown_expiry_timezone_is_rejected(self):
+    with self.assertRaisesRegex(ValueError, "Unknown cache_expiry_time timezone 'Europe/Unknown'"):
+      self.app_for(url=self.url + "/file", cache_expiry_time="18:00 Europe/Unknown")
+
   def test_json_body_defaults_to_post_but_respects_overrides(self):
     default = self.app_for(url=self.url + "/file", cache_max_age=60, json_body=None)
     explicit = self.app_for(url=self.url + "/file", cache_max_age=60, method="PUT",

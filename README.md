@@ -35,7 +35,7 @@ instance, is cleared on restart, and keeps each response body in memory.
 | --- | --- |
 | `url` | Required upstream HTTP(S) URL. Use the final URL; redirects are not followed. |
 | `cache_max_age` | Seconds from a successful fetch. Use `0` to disable caching. |
-| `cache_expiry_time` | Daily UTC cutoff in `HH:MM` format. When set, it overrides `cache_max_age`. |
+| `cache_expiry_time` | Daily cutoff in `HH:MM` (UTC) or `HH:MM <timezone>` format. When set, it overrides `cache_max_age`. |
 | `method` | Upstream HTTP method. Defaults to `GET`, or `POST` if `json_body` is present. An explicit value always wins. |
 | `headers` | Optional object of upstream header names and string values. |
 | `json_body` | Optional JSON value to send upstream. Defaults the upstream `Content-Type` to `application/json` unless configured. |
@@ -45,3 +45,14 @@ headers, query strings, and bodies do not affect the upstream request. Failed
 fetches return `502` and are retried on the next request. Only expose these
 paths to clients permitted to read the upstream results, especially if the
 configured headers contain credentials.
+
+Time zone names come from the server's IANA time zone database. Prefer
+`18:00 Europe/Berlin`; `18:00 CET` also works if the server has that alias.
+Both follow local daylight saving rules. During clock changes, a repeated
+cutoff uses its first occurrence, and a skipped cutoff moves forward by the
+size of the clock change.
+
+## Running tests
+
+On a fresh clone, first copy `config.json.example` to `config.json`. Then run
+`mise run test` from the project directory. Caddy is not needed.

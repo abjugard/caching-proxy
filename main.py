@@ -8,6 +8,7 @@ from threading import Lock
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 class NoRedirects(HTTPRedirectHandler):
@@ -27,9 +28,17 @@ class Endpoint:
     self.expiry = config.get("cache_expiry_time")
     self.max_age = config.get("cache_max_age")
     if self.expiry is not None:
-      if not isinstance(self.expiry, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", self.expiry):
-        raise ValueError("cache_expiry_time must be HH:MM in UTC")
-      self.expiry = tuple(map(int, self.expiry.split(":")))
+      match = isinstance(self.expiry, str) and re.fullmatch(
+        r"([01][0-9]|2[0-3]):([0-5][0-9])(?: (\S+))?", self.expiry
+      )
+      if not match:
+        raise ValueError("cache_expiry_time must be HH:MM or HH:MM <timezone>")
+      hour, minute, zone = match.groups()
+      try:
+        expiry_zone = timezone.utc if zone in (None, "UTC") else ZoneInfo(zone)
+      except (ZoneInfoNotFoundError, ValueError) as error:
+        raise ValueError(f"Unknown cache_expiry_time timezone {zone!r}; check IANA timezone data") from error
+      self.expiry = int(hour), int(minute), expiry_zone
     elif type(self.max_age) is not int or self.max_age < 0:
       raise ValueError("cache_max_age must be a nonnegative integer in seconds")
 
@@ -71,8 +80,11 @@ class Endpoint:
 
       if self.expiry is not None:
         now = datetime.now(timezone.utc)
-        cutoff = now.replace(hour=self.expiry[0], minute=self.expiry[1], second=0, microsecond=0)
-        self.cache_time = cutoff if now < cutoff else cutoff + timedelta(days=1)
+        hour, minute, zone = self.expiry
+        cutoff = now.astimezone(zone).replace(hour=hour, minute=minute, second=0, microsecond=0, fold=0)
+        if cutoff.astimezone(timezone.utc) <= now:
+          cutoff += timedelta(days=1)
+        self.cache_time = cutoff.astimezone(timezone.utc)
       else:
         self.cache_time = time.monotonic()
       self.cached = status, headers, body

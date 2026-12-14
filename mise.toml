@@ -3,3 +3,7 @@ python = "3.15"
 
 [env]
 _.python.venv = { path = ".venv", create = true }
+
+[tasks.test]
+description = "Run the caching proxy tests"
+run = "python -m unittest -v"
